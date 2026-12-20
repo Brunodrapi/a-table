@@ -2,6 +2,17 @@ const $=s=>document.querySelector(s), main=$('main'),dlg=$('dialog')
 const esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const norm=x=>x.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim()
 const demo={demo:true,version:1,recipes:['Risotto aux champignons','Soupe de lentilles','Galettes de sarrasin','Gratin de courge','Riz aux légumes','Tarte aux pommes et chèvre','Curry de légumes','Œufs à la coque'].map((name,i)=>({id:String(i),name,family:name,public:'Tous',season:'Toute l’année',base:4,ingredients:i===0?'Riz | 320 | g | Épicerie\nChampignons | 400 | g | Marché':'',suggest:name,sources:[]})),notes:[],people:4,exclude:'',weeks:{},extras:{},done:{}}
+const samples=[
+ ['Raviolis','lundi'],
+ ['Pâtes bolognaise','vendredi','Pâtes + Bœuf haché + Sauce tomate'],
+ ['Pâtes à la burrata','vendredi','Pâtes + Burrata'],
+ ['Soupe de carottes + pizza + pinsa','dimanche','Carottes + Pizza + Pinsa'],
+ ['Velouté de poireaux + pizza + pinsa','dimanche','Poireaux + Pizza + Pinsa'],
+ ['Soupe de courgettes + pizza + pinsa','dimanche','Courgettes + Pizza + Pinsa'],
+ ...['Filet de truite + épinards','Steak haché + haricots verts en bocal','Omelette + salade verte','Escalope de dinde + petits pois','Cabillaud + ratatouille en pot','Rôti de porc + endives','Poulet rôti + chou-fleur','Quiche lorraine','Croque-monsieur','Gnocchis au parmesan','Saucisses grillées','Crêpes au fromage','Couscous + légumes','Saumon + concombre','Blanquette de veau','Falafels','Boulettes d’agneau','Filet de lieu + tomates','Polenta au comté','Jambon grillé','Moules marinières','Calamars frits'].map(name=>[name])
+].map(([name,rituel,items=name],i)=>({...demo.recipes[0],id:'sample-'+i,name,family:name,suggest:name,rituel,ingredients:items.split(' + ').map(x=>x+' | | | '+(/bœuf|steak|poulet|dinde|porc|agneau|veau|saucisse|jambon/i.test(x)?'Boucher':'Bio')).join('\n')}))
+demo.recipes.push(...samples)
+demo.demoRevision=2
 const storage=initial?'atable-prive-v1':'atable-v1',days=['Lundi','Mardi','Mercredi','Jeudi','Vendredi','Samedi','Dimanche'],seasons=['Toute l’année','Hiver','Printemps','Été','Automne']
 let db=initial||demo,tab=0,offset=0,week,slots,timer,filter='',query=''
 try{db=JSON.parse(localStorage.getItem(storage))||db}catch{}
@@ -35,7 +46,17 @@ function render(){
  week=daykey(0)
  const fresh=!db.weeks[week]
  slots=db.weeks[week]??=Array.from({length:14},()=>({id:'',n:db.people}))
- if(fresh||!db.defaults?.[week]){
+
+ if(db.demo&&db.demoRevision!==2){
+  for(const r of samples)if(!dish(r.id))db.recipes.push({...r})
+  db.demoRevision=2
+ }
+ db.planned??={}
+ const start=(offset>=0||fresh)&&!db.planned[week]
+ if(start&&db.demo&&!fresh)slots.forEach((s,j)=>{
+  if(s.auto&&!s.lock&&!s.out&&[1,9,13].includes(j)&&!dish(s.id)?.rituel)slots[j]={id:'',n:s.n}
+ })
+ if(!start&&(fresh||!db.defaults?.[week])){
   for(const j of [1,9,13]){
    const r=ritual(j)
    if(r&&!slots[j].id&&!slots[j].out&&!slots[j].lock)slots[j]=compose(r,slots[j],j)
@@ -62,7 +83,12 @@ function render(){
     changed=true
    }
   })
-  if(slots.some((s,j)=>weekendLunch(j)&&!s.id&&!s.out)){
+  if(start){
+   plan(false,scheduled)
+   db.planned[week]=true
+   db.defaults??={};db.defaults[week]=true
+   changed=true
+  }else if(slots.some((s,j)=>weekendLunch(j)&&!s.id&&!s.out)){
    propose(false,weekendLunch)
    changed=true
   }
@@ -72,6 +98,7 @@ function render(){
  const dates='<div class="tools"><button aria-label="Précédente" onclick="offset--;render()">‹</button><button onclick="offset=0;render()">'+fmt(0)+' – '+fmt(6)+'</button><button aria-label="Suivante" onclick="offset++;render()">›</button></div>'
  main.innerHTML='<div class="line hero"><div><div class="eyebrow">'+(tab===1?db.recipes.length+' fiches':date().getFullYear()+' · '+(offset===0?'Cette semaine':'Planning'))+'</div><h1>'+['Au menu','Mes recettes','Mes courses'][tab]+'</h1></div>'+(tab===1?'<button class="primary" onclick="edit()">+ Nouveau plat</button>':dates)+'</div>'
  if(!initial&&(db===demo||db.demo))main.innerHTML+='<div class="card">Démonstration · <button onclick="importer()">Importer mon catalogue</button></div>'
+ else if(!initial&&tab===0)main.innerHTML+='<div class="eyebrow">Catalogue personnel · '+db.recipes.length+' fiches</div>'
  if(tab===1)catalog();else if(tab===2)shopping();else planning()
 }
 function weekendLunch(j){return j===10||j===12}
@@ -278,6 +305,10 @@ function compose(r,s,j,kid=null,used=usedTags((_,i)=>i!==j),kids=childrenCount(s
 function generate(all){
  const active=scheduled
  if(all&&slots.some((s,j)=>active(j)&&s.id&&!s.lock)&&!confirm('Remplacer les repas non verrouillés '+(lunches()?'du midi et du soir':'du soir et des midis du week-end')+' ?'))return
+ plan(all,active)
+ save();render();if(slots.some((s,j)=>active(j)&&!s.id&&!s.out))say('Cases libres pour éviter les répétitions ou respecter tes filtres.')
+}
+function plan(all,active){
  const before=slots.slice()
  let best,score=Infinity
  for(let attempt=0;attempt<6;attempt++){
@@ -288,7 +319,6 @@ function generate(all){
   if(!cost)break
  }
  db.weeks[week]=slots=best
- save();render();if(slots.some((s,j)=>active(j)&&!s.id&&!s.out))say('Cases libres pour éviter les répétitions ou respecter tes filtres.')
 }
 function propose(all,active){
  const recent=new Set([-7,-14].flatMap(n=>(db.weeks[daykey(n)]||[]).flatMap(s=>[dish(s.id)?.family,dish(s.kid)?.family])))
